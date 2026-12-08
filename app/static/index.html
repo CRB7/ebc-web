@@ -96,9 +96,10 @@
   <div class="card">
     <div class="cardhead"><h3>Tests</h3>
       <div class="row"><input id="histFilter" placeholder="Filtrer (batterie, nom…)" class="small">
-        <button id="btnCompareSel" class="small">Comparer la sélection</button></div></div>
+        <button id="btnCompareSel" class="small">Comparer la sélection</button>
+        <button id="btnDelSel" class="danger small" disabled>Supprimer la sélection</button></div></div>
     <div class="tablewrap"><table id="histTable">
-      <thead><tr><th></th><th>Date</th><th>Batterie</th><th>Test</th><th>État</th>
+      <thead><tr><th><input type="checkbox" id="selAll" title="Tout cocher / décocher (tests affichés)"></th><th>Date</th><th>Batterie</th><th>Test</th><th>État</th>
         <th class="n">Capacité</th><th class="n">Énergie</th><th class="n">R int.</th><th class="n">Durée</th></tr></thead>
       <tbody></tbody></table></div>
   </div>
@@ -123,7 +124,9 @@
 <!-- =========================================================== COMPARAISON -->
 <section id="tab-compare" class="tab">
   <div class="card">
-    <div class="cardhead"><h3>Classement des batteries</h3><span class="muted">dernier test complet de chaque étiquette</span></div>
+    <div class="cardhead"><h3>Classement des batteries</h3>
+      <div class="row"><span class="muted">dernier test complet de chaque étiquette</span>
+        <a id="cmpCsvRank" class="btn small" href="/api/batteries/csv" download>Export CSV</a></div></div>
     <div class="tablewrap"><table id="batTable">
       <thead><tr><th></th><th>#</th><th>Batterie</th><th class="n">Capacité</th><th class="n">Énergie</th>
         <th class="n">R int.</th><th class="n">V moy.</th><th class="n">Meilleure</th><th class="n">Tests</th><th>Date</th></tr></thead>
@@ -131,7 +134,9 @@
     <p class="muted">Coche des lignes pour superposer leurs courbes de décharge.</p>
   </div>
   <div class="card">
-    <div class="cardhead"><h3>Courbes de décharge (tension / capacité)</h3><div id="cmpLegend" class="legend"></div></div>
+    <div class="cardhead"><h3>Courbes de décharge (tension / capacité)</h3>
+      <div class="row"><div id="cmpLegend" class="legend"></div>
+        <a id="cmpCsvCurves" class="btn small" download>Export CSV des courbes</a></div></div>
     <div id="cmpChart" class="chart"></div>
   </div>
 </section>

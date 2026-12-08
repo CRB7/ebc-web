@@ -6,6 +6,7 @@ import csv
 import io
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -78,6 +79,10 @@ class TestPatch(BaseModel):
     name: str
     battery: str
     notes: str = ""
+
+
+class TestIds(BaseModel):
+    ids: list[int]
 
 
 def _err(e: Exception):
@@ -197,6 +202,25 @@ def delete_test(tid: int):
     return {"ok": True}
 
 
+@app.post("/api/tests/delete")
+def delete_tests(body: TestIds):
+    """Suppression groupée ; le test en cours est ignoré."""
+    running = engine.run_.test_id if engine.run_ else None
+    ids = [i for i in body.ids if i != running]
+    n = db.delete_tests(ids)
+    return {"deleted": n, "skipped_running": running in body.ids}
+
+
+def _csv_response(rows: list[list], filename: str) -> StreamingResponse:
+    """CSV `;` en UTF-8 avec BOM : Excel l'ouvre avec les accents corrects."""
+    buf = io.StringIO()
+    buf.write("﻿")
+    csv.writer(buf, delimiter=";").writerows(rows)
+    return StreamingResponse(
+        iter([buf.getvalue().encode("utf-8")]), media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @app.get("/api/tests/{tid}/samples")
 def test_samples(tid: int, max: int = 3000):
     return db.samples(tid, max)
@@ -207,25 +231,27 @@ def test_csv(tid: int):
     t = db.get_test(tid)
     if not t:
         raise HTTPException(404)
-    buf = io.StringIO()
-    w = csv.writer(buf, delimiter=";")
-    w.writerow(["temps_s", "etape", "type", "tension_V", "courant_A", "capacite_etape_Ah",
-                "energie_etape_Wh", "mode"])
+    rows = [["temps_s", "etape", "type", "tension_V", "courant_A", "capacite_etape_Ah",
+             "energie_etape_Wh", "mode"]]
     types = {s["step"]: s["type"] for s in t["steps"]}
     steps = t["program"].get("steps", [])
     for r in db.samples(tid):
         typ = types.get(r["step"]) or (steps[r["step"]]["type"] if r["step"] < len(steps) else "")
-        w.writerow([r["t"], r["step"] + 1, typ, f"{r['v']:.3f}", f"{r['i']:.2f}",
-                    f"{r['cap']:.4f}", f"{r['wh']:.4f}", r["mode"]])
-    safe = "".join(c if c.isalnum() else "_" for c in (t["battery"] or t["name"] or "test"))
-    return StreamingResponse(
-        iter([buf.getvalue()]), media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="test{tid}_{safe}.csv"'})
+        rows.append([r["t"], r["step"] + 1, typ, f"{r['v']:.3f}", f"{r['i']:.2f}",
+                     f"{r['cap']:.4f}", f"{r['wh']:.4f}", r["mode"]])
+    # nom de fichier ASCII : un en-tête HTTP n'accepte pas n'importe quel caractère
+    safe = "".join(c if c.isascii() and c.isalnum() else "_"
+                   for c in (t["battery"] or t["name"] or "test"))
+    return _csv_response(rows, f"test{tid}_{safe}.csv")
 
 
 # ------------------------------------------------------------------ comparaison
 @app.get("/api/batteries")
 def batteries():
+    return _batteries()
+
+
+def _batteries():
     """Une ligne par étiquette de batterie : dernier test complet."""
     out: dict[str, dict] = {}
     for t in db.list_tests():
@@ -241,23 +267,68 @@ def batteries():
     return sorted(out.values(), key=lambda b: -(b["last"]["capacity_ah"]))
 
 
+def _fmt_date(ts) -> str:
+    return datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M") if ts else ""
+
+
+def _num(v, d: int) -> str:
+    return "" if v is None else f"{v:.{d}f}"
+
+
+@app.get("/api/batteries/csv")
+def batteries_csv():
+    """Export du classement (même contenu que le tableau de l'onglet Comparaison)."""
+    rows = [["rang", "batterie", "capacite_mAh", "energie_Wh", "r_interne_mOhm", "v_moy_V",
+             "meilleure_mAh", "nb_tests", "date_dernier_test", "test_id"]]
+    for k, b in enumerate(_batteries(), 1):
+        last = b["last"]
+        rows.append([k, b["battery"], round(last["capacity_ah"] * 1000),
+                     _num(last.get("energy_wh"), 3), _num(last.get("ir_mohm"), 0),
+                     _num(last.get("v_avg"), 3), round(b["best_ah"] * 1000), b["tests"],
+                     _fmt_date(last.get("date")), last["test_id"]])
+    return _csv_response(rows, f"classement_{datetime.now():%Y%m%d}.csv")
+
+
+def _parse_ids(ids: str) -> list[int]:
+    return [int(x) for x in ids.split(",") if x.strip().isdigit()][:8]
+
+
+def _discharge_curve(t: dict, step_div: int | None = 400) -> list[list[float]]:
+    """Points (Ah, V) de la dernière décharge du test ; step_div=None : tous les points."""
+    dis = [s for s in t["steps"] if s["type"].startswith("discharge") and s["capacity_ah"] > 0]
+    if not dis:
+        return []
+    ref = dis[-1]["step"]
+    pts = [r for r in db.samples(t["id"]) if r["step"] == ref and r["i"] > 0]
+    k = max(1, len(pts) // step_div) if step_div else 1
+    return [[round(r["cap"], 4), r["v"]] for r in pts[::k]]
+
+
 @app.get("/api/compare")
 def compare(ids: str):
     res = []
-    for tid in [int(x) for x in ids.split(",") if x.strip().isdigit()][:8]:
+    for tid in _parse_ids(ids):
         t = db.get_test(tid)
         if not t:
             continue
-        dis = [s for s in t["steps"] if s["type"].startswith("discharge") and s["capacity_ah"] > 0]
-        curve = []
-        if dis:
-            ref = dis[-1]["step"]
-            pts = [r for r in db.samples(tid) if r["step"] == ref and r["i"] > 0]
-            k = max(1, len(pts) // 400)
-            curve = [[round(r["cap"], 4), r["v"]] for r in pts[::k]]
         res.append({"id": tid, "name": t["name"], "battery": t["battery"],
-                    "started": t["started"], "summary": t["summary"], "curve": curve})
+                    "started": t["started"], "summary": t["summary"],
+                    "curve": _discharge_curve(t)})
     return res
+
+
+@app.get("/api/compare/csv")
+def compare_csv(ids: str):
+    """Courbes de décharge des tests cochés, format long (une ligne par mesure)."""
+    rows = [["test_id", "batterie", "test", "date", "capacite_mAh", "tension_V"]]
+    for tid in _parse_ids(ids):
+        t = db.get_test(tid)
+        if not t:
+            continue
+        for ah, v in _discharge_curve(t, step_div=None):
+            rows.append([tid, t["battery"], t["name"], _fmt_date(t["started"]),
+                         _num(ah * 1000, 1), _num(v, 3)])
+    return _csv_response(rows, f"courbes_decharge_{datetime.now():%Y%m%d}.csv")
 
 
 # ------------------------------------------------------------------ temps réel

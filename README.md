@@ -3,9 +3,9 @@
 Interface web pour le testeur de batteries ZKETECH EBC-A20, à faire tourner dans une VM (Proxmox) ou sur n'importe quel Linux avec Docker.
 
 - **Direct** : tension, courant, puissance, capacité, énergie, R interne, graphe temps réel.
-- **Programmes** : charge CC-CV, décharge CC / CP / CR (logiciel), pauses, boucles. 4 programmes prédéfinis, dupliquables.
-- **Historique** : tous les tests en SQLite, détail par étape, export CSV (séparateur `;`, ouvre direct dans Excel/LibreOffice FR).
-- **Comparaison** : classement par étiquette de batterie + courbes de décharge superposées.
+- **Programmes** : charge CC-CV, décharge CC / CP / CR (logiciel), pauses, boucles. 4 programmes prédéfinis, dupliquables et supprimables (un prédéfini supprimé n'est pas recréé).
+- **Historique** : tous les tests en SQLite, détail par étape, export CSV (séparateur `;`, ouvre direct dans Excel/LibreOffice FR). Suppression d'un test ou de plusieurs à la fois (cases à cocher).
+- **Comparaison** : classement par étiquette de batterie + courbes de décharge superposées, export CSV du classement et des courbes cochées.
 
 ## 1. Proxmox : créer la VM et passer l'USB
 

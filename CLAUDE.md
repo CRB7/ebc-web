@@ -11,7 +11,8 @@ Utilisateur francophone : interface, messages et commentaires en français.
 - `app/engine.py` — thread unique propriétaire du port : connexion/reconnexion, exécution des
   programmes multi-étapes (charge CC-CV, décharge CC/CP/CR, pause, boucle), intégration Ah/Wh,
   estimation R interne, garde-fous logiciels. `LIMITS` = bornes de sécurité.
-- `app/db.py` — SQLite (programs, tests, samples, step_results). Chemin via `EBC_DB`.
+- `app/db.py` — SQLite (programs, tests, samples, step_results, meta). Chemin via `EBC_DB`.
+  Les prédéfinis sont créés une seule fois (drapeau `presets_seeded` dans `meta`) : supprimables sans revenir au redémarrage.
 - `app/main.py` — API REST + WebSocket `/ws` (événements status / sample / log / test_finished).
 - `app/static/` — `index.html`, `app.js`, `style.css`, uPlot 1.6.32 vendorisé (pas de CDN : la VM peut être hors ligne).
 

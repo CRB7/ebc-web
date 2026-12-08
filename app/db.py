@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS step_results (
     ir_mohm REAL,
     end_reason TEXT
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 
@@ -87,13 +91,23 @@ class DB:
         return cur.lastrowid
 
     def delete_program(self, pid: int) -> None:
-        self._q("DELETE FROM programs WHERE id=? AND builtin=0", (pid,), commit=True)
+        """Supprime un programme, prédéfini compris (il ne sera pas recréé, cf. seed_programs)."""
+        self._q("DELETE FROM programs WHERE id=?", (pid,), commit=True)
 
     def seed_programs(self, presets: list[tuple[str, list]]) -> None:
-        if self._q("SELECT COUNT(*) FROM programs WHERE builtin=1").fetchone()[0]:
+        """Crée les prédéfinis une seule fois, à la création de la base.
+
+        Le drapeau `presets_seeded` empêche de les recréer au redémarrage
+        quand l'utilisateur les a supprimés.
+        """
+        if self._q("SELECT 1 FROM meta WHERE key='presets_seeded'").fetchone():
             return
-        for name, steps in presets:
-            self.save_program(name, steps, builtin=True)
+        # base antérieure au drapeau : elle a déjà été initialisée
+        already = self._q("SELECT COUNT(*) FROM programs").fetchone()[0]
+        if not already:
+            for name, steps in presets:
+                self.save_program(name, steps, builtin=True)
+        self._q("INSERT OR REPLACE INTO meta(key, value) VALUES ('presets_seeded', '1')", commit=True)
 
     # tests ------------------------------------------------------------
     def create_test(self, name, battery, notes, program) -> int:
@@ -111,11 +125,20 @@ class DB:
                 (name, battery, notes, tid), commit=True)
 
     def delete_test(self, tid: int) -> None:
+        self.delete_tests([tid])
+
+    def delete_tests(self, tids: list[int]) -> int:
+        """Supprime des tests et leurs mesures en une transaction. Renvoie le nombre supprimé."""
+        tids = list(dict.fromkeys(int(t) for t in tids))
+        if not tids:
+            return 0
+        marks = ",".join("?" * len(tids))
         with self.lock:
-            for t in ("samples", "step_results", "tests"):
-                col = "id" if t == "tests" else "test_id"
-                self.c.execute(f"DELETE FROM {t} WHERE {col}=?", (tid,))
+            for t in ("samples", "step_results"):
+                self.c.execute(f"DELETE FROM {t} WHERE test_id IN ({marks})", tids)
+            n = self.c.execute(f"DELETE FROM tests WHERE id IN ({marks})", tids).rowcount
             self.c.commit()
+        return n
 
     def _test_row(self, r):
         d = dict(r)

@@ -210,7 +210,7 @@ function renderEditor() {
   const ro = !!editing.builtin;
   $("#progName").value = editing.name; $("#progName").disabled = ro;
   $("#progRO").hidden = !ro;
-  $("#btnSaveProg").disabled = ro; $("#btnDelProg").disabled = ro || !editing.id;
+  $("#btnSaveProg").disabled = ro; $("#btnDelProg").disabled = !editing.id;
   $("#btnAddStep").disabled = ro; $("#addType").disabled = ro;
   $("#progSteps").innerHTML = editing.steps.map((s, k) => `<li data-k="${k}">
     <span class="type">${esc(stepLabel(s))}</span>
@@ -243,8 +243,9 @@ $("#btnSaveProg").onclick = async () => {
   } catch (e) { $("#progErr").textContent = e.message; }
 };
 $("#btnDelProg").onclick = async () => {
-  if (!editing.id || !confirm(`Supprimer « ${editing.name} » ?`)) return;
-  await api(`/api/programs/${editing.id}`, { method: "DELETE" });
+  const warn = editing.builtin ? "\n\nC'est un programme prédéfini : il ne sera pas recréé." : "";
+  if (!editing.id || !confirm(`Supprimer « ${editing.name} » ?${warn}`)) return;
+  try { await api(`/api/programs/${editing.id}`, { method: "DELETE" }); } catch (e) { return alert(e.message); }
   editing = null; await loadPrograms(); renderProgList();
 };
 
@@ -265,8 +266,38 @@ function renderHistory() {
       <td class="n">${t.ended ? dur(t.ended - t.started) : "—"}</td></tr>`; }).join("")
     || `<tr><td colspan="9" class="muted">Aucun test pour l'instant.</td></tr>`;
   $$("#histTable tbody tr[data-id]").forEach(tr => tr.onclick = e => { if (e.target.dataset.sel) return; showDetail(+tr.dataset.id); });
-  $$("#histTable [data-sel]").forEach(cb => cb.onchange = () => { const id = +cb.dataset.sel; cb.checked ? selected.add(id) : selected.delete(id); });
+  $$("#histTable [data-sel]").forEach(cb => cb.onchange = () => { const id = +cb.dataset.sel; cb.checked ? selected.add(id) : selected.delete(id); updateSelUI(); });
+  updateSelUI();
 }
+// la sélection ne garde que des tests qui existent encore
+function updateSelUI() {
+  for (const id of selected) if (!TESTS.some(t => t.id === id)) selected.delete(id);
+  const shown = $$("#histTable [data-sel]").map(cb => +cb.dataset.sel);
+  const nOn = shown.filter(id => selected.has(id)).length;
+  const all = $("#selAll");
+  all.checked = shown.length > 0 && nOn === shown.length;
+  all.indeterminate = nOn > 0 && nOn < shown.length;
+  const b = $("#btnDelSel");
+  b.disabled = !selected.size;
+  b.textContent = selected.size ? `Supprimer la sélection (${selected.size})` : "Supprimer la sélection";
+}
+$("#selAll").onchange = e => {
+  $$("#histTable [data-sel]").forEach(cb => { const id = +cb.dataset.sel; e.target.checked ? selected.add(id) : selected.delete(id); });
+  renderHistory();
+};
+$("#btnDelSel").onclick = async () => {
+  const ids = [...selected];
+  if (!ids.length) return;
+  const runId = STATUS_NOW && STATUS_NOW.run ? STATUS_NOW.run.test_id : null;
+  const extra = ids.includes(runId) ? `\n\nLe test en cours (#${runId}) ne sera pas supprimé.` : "";
+  if (!confirm(`Supprimer définitivement ${ids.length} test(s) et toutes leurs mesures ?\nCette action est irréversible.${extra}`)) return;
+  let r;
+  try { r = await api("/api/tests/delete", { method: "POST", body: { ids } }); } catch (e) { return alert(e.message); }
+  ids.forEach(id => { if (id !== runId) { selected.delete(id); cmpSel.delete(id); } });
+  if (detailId && ids.includes(detailId) && detailId !== runId) { $("#testDetail").hidden = true; detailId = null; }
+  await loadHistory(); loadBatteryList();
+  if (r.skipped_running) alert(`${r.deleted} test(s) supprimé(s). Le test en cours a été conservé.`);
+};
 $("#histFilter").oninput = renderHistory;
 $("#btnCompareSel").onclick = () => { if (!selected.size) return alert("Coche au moins un test."); cmpSel = new Set(selected); showTab("compare"); };
 
@@ -298,7 +329,7 @@ async function showDetail(id) {
   $("#tdDel").onclick = async () => {
     if (!confirm(`Supprimer le test #${id} et ses mesures ?`)) return;
     try { await api(`/api/tests/${id}`, { method: "DELETE" }); } catch (e) { return alert(e.message); }
-    $("#testDetail").hidden = true; detailId = null; selected.delete(id); loadHistory();
+    $("#testDetail").hidden = true; detailId = null; selected.delete(id); cmpSel.delete(id); loadHistory(); loadBatteryList();
   };
 }
 
@@ -321,6 +352,10 @@ async function loadCompare() {
 }
 async function drawCompare() {
   const ids = [...cmpSel];
+  const csvA = $("#cmpCsvCurves");
+  csvA.classList.toggle("disabled", !ids.length);
+  if (ids.length) csvA.href = `/api/compare/csv?ids=${ids.join(",")}`; else csvA.removeAttribute("href");
+  csvA.title = ids.length ? "Une ligne par mesure des courbes cochées" : "Coche au moins une batterie";
   const data = ids.length ? await api(`/api/compare?ids=${ids.join(",")}`) : [];
   // union des abscisses (Ah), chaque série interpolée sur sa propre plage
   const xs = [...new Set(data.flatMap(d => d.curve.map(p => p[0])))].sort((a, b) => a - b);
