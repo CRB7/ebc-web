@@ -36,12 +36,14 @@ const FIELDS = {
   discharge_cc: [["current", "A", 0.01], ["cutoff_v", "V coupure", 0.01], ["max_min", "min max", 1]],
   discharge_cp: [["power", "W", 1], ["cutoff_v", "V coupure", 0.01], ["max_min", "min max", 1]],
   discharge_cr: [["resistance", "Ω", 0.1], ["cutoff_v", "V coupure", 0.01], ["max_min", "min max", 1]],
+  dcir: [["i1", "A bas", 0.01], ["i2", "A haut", 0.01], ["settle_s", "s palier", 1], ["cutoff_v", "V coupure", 0.01]],
   rest: [["minutes", "min", 1]],
   loop: [["goto", "→ étape", 1], ["times", "fois", 1]],
 };
 const DEFAULTS = {
   charge: { current: 1, voltage: 4.2, cutoff: 0.1 }, discharge_cc: { current: 1, cutoff_v: 2.8 },
   discharge_cp: { power: 5, cutoff_v: 2.8 }, discharge_cr: { resistance: 4, cutoff_v: 2.8 },
+  dcir: { i1: 1, i2: 5, settle_s: 5, cutoff_v: 2.8 },
   rest: { minutes: 30 }, loop: { goto: 1, times: 2 },
 };
 function describe(s) {
@@ -51,6 +53,7 @@ function describe(s) {
     case "discharge_cc": return `${s.current} A → ${s.cutoff_v} V${m}`;
     case "discharge_cp": return `${s.power} W → ${s.cutoff_v} V${m}`;
     case "discharge_cr": return `${s.resistance} Ω → ${s.cutoff_v} V${m}`;
+    case "dcir": return `DCIR ${s.i1} A / ${s.i2} A · ${s.settle_s} s`;
     case "rest": return `${s.minutes} min`;
     case "loop": return `retour étape ${s.goto}, ${s.times}×`;
   }

@@ -55,6 +55,25 @@ def test_cp_and_cr(tmp_path):
     assert len(t["steps"]) == 2
 
 
+def test_dcir_step(tmp_path):
+    # la cellule simulée a r_int = 0.065 Ω → DCIR attendue ≈ 65 mΩ
+    steps = [
+        {"type": "dcir", "i1": 1.0, "i2": 5.0, "settle_s": 2, "cutoff_v": 2.5},
+    ]
+    t, db, tid, eng = run_program(tmp_path, steps)
+    assert t["status"] == "done", list(eng.log)
+    assert t["steps"][0]["type"] == "dcir"
+    s = t["summary"]
+    assert s["ir_mohm"] and 55 < s["ir_mohm"] < 80, s
+    assert s["ir_i1"] == 1.0 and s["ir_i2"] == 5.0, s
+
+
+def test_dcir_validation():
+    with pytest.raises(StepError):
+        # écart de courant insuffisant entre les deux paliers
+        validate_steps([{"type": "dcir", "i1": 2.0, "i2": 2.2, "cutoff_v": 2.8}])
+
+
 def test_validation():
     with pytest.raises(StepError):
         validate_steps([{"type": "charge", "current": 9, "voltage": 4.2, "cutoff": 0.1}])

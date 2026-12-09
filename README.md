@@ -48,6 +48,7 @@ Les données sont dans `./data/ebc.db` : sauvegarde ce fichier.
 1. **Programmes** : choisis un prédéfini ou crée le tien. *Durée max* et *Ah max* sont des garde-fous logiciels optionnels.
 2. **Direct** : choisis le programme, donne une **étiquette de batterie** (ex. `18650-A03`) — c'est elle qui sert au classement — puis *Démarrer*.
 3. La R interne est estimée au début de chaque décharge : (tension au repos − tension sous charge) / courant. Elle n'est fiable que si une **pause** précède la décharge.
+4. **DCIR 2 points** (étape `dcir`, recommandée pour trier/apparier des cellules) : la décharge est appliquée à deux courants successifs (`i1` puis `i2` via ADJUST_CC) et la résistance vaut `(V@i1 − V@i2) / (i2 − i1)`. Ce calcul **annule la tension à vide**, donc pas besoin de pause avant, et il est stable et comparable d'une cellule à l'autre. Paramètres : `i1`, `i2` (écart ≥ 0,5 A), `settle_s` (stabilisation par palier) et `cutoff_v` de sécurité. Préréglages fournis : « Résistance interne DCIR (1 A / 5 A) » et « Capacité + DCIR Li-ion ». Mesure la DCIR à un courant proche de l'usage réel (ex. 5–10 A) pour qu'elle reflète le sag sous charge ; l'EBC-A20 décharge jusqu'à 20 A dans la limite de 85 W.
 
 ## Mise à jour / arrêt
 

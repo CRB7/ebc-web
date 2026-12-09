@@ -27,9 +27,13 @@ STEP_TYPES = {
     "discharge_cc": "Décharge CC",
     "discharge_cp": "Décharge CP",
     "discharge_cr": "Décharge CR (logiciel)",
+    "dcir": "Résistance interne (DCIR 2 points)",
     "rest": "Pause",
     "loop": "Boucle",
 }
+
+# Écart de courant minimal entre les deux paliers DCIR (A)
+DCIR_MIN_SPREAD = 0.5
 
 
 class StepError(ValueError):
@@ -79,6 +83,18 @@ def validate_steps(steps: list[dict]) -> list[dict]:
             out.append({"type": t, "resistance": r,
                         "cutoff_v": _rng(f"étape {n} tension de coupure", s.get("cutoff_v"), "cutoff_v"),
                         "max_min": mx})
+        elif t == "dcir":
+            i1 = _rng(f"étape {n} courant bas", s.get("i1"), "discharge_current")
+            i2 = _rng(f"étape {n} courant haut", s.get("i2"), "discharge_current")
+            if i2 - i1 < DCIR_MIN_SPREAD:
+                raise StepError(
+                    f"étape {n} : le courant haut doit dépasser le bas d'au moins {DCIR_MIN_SPREAD} A")
+            settle = float(s.get("settle_s") or 5)
+            if settle <= 0:
+                raise StepError(f"étape {n} : temps de stabilisation > 0 requis")
+            out.append({"type": t, "i1": i1, "i2": i2, "settle_s": settle,
+                        "cutoff_v": _rng(f"étape {n} tension de coupure", s.get("cutoff_v"), "cutoff_v"),
+                        "max_min": mx})
         elif t == "rest":
             m = float(s.get("minutes") or 0)
             if m <= 0:
@@ -120,6 +136,17 @@ PRESETS = [
     ("Décharge seule 1 A → 2,8 V", [
         {"type": "discharge_cc", "current": 1.0, "cutoff_v": 2.8},
     ]),
+    ("Résistance interne DCIR (1 A / 5 A)", [
+        {"type": "dcir", "i1": 1.0, "i2": 5.0, "settle_s": 5, "cutoff_v": 2.8},
+    ]),
+    ("Capacité + DCIR Li-ion (1 A / 5 A)", [
+        {"type": "charge", "current": 1.0, "voltage": 4.2, "cutoff": 0.1},
+        {"type": "rest", "minutes": 10},
+        {"type": "dcir", "i1": 1.0, "i2": 5.0, "settle_s": 5, "cutoff_v": 2.8},
+        {"type": "discharge_cc", "current": 1.0, "cutoff_v": 2.8},
+        {"type": "rest", "minutes": 10},
+        {"type": "charge", "current": 1.0, "voltage": 3.8, "cutoff": 0.2},
+    ]),
 ]
 
 
@@ -142,6 +169,11 @@ class StepRun:
     low_count: int = 0
     zero_count: int = 0
     cr_count: int = 0
+    # DCIR 2 points
+    dcir_phase: int = 0
+    dcir_v1: float | None = None
+    dcir_v2: float | None = None
+    phase_t0: float = 0.0
 
 
 @dataclass
@@ -333,6 +365,9 @@ class Engine(threading.Thread):
             v = self.last_frame.voltage if self.last_frame else 3.7
             i = min(max(v / sp["resistance"], 0.1), LIMITS["discharge_current"][1])
             pkt = p.cmd_discharge_cc(i, sp["cutoff_v"], mx)
+        elif t == "dcir":
+            # premier palier : courant bas ; le second est appliqué par ADJUST_CC
+            pkt = p.cmd_discharge_cc(sp["i1"], sp["cutoff_v"], mx)
         else:
             return
         s.sent_at = self.dev.clock()
@@ -382,13 +417,16 @@ class Engine(threading.Thread):
             return f"{sp['power']} W → {sp['cutoff_v']} V"
         if t == "discharge_cr":
             return f"{sp['resistance']} Ω → {sp['cutoff_v']} V"
+        if t == "dcir":
+            return f"{sp['i1']} A / {sp['i2']} A, {sp['settle_s']} s"
         if t == "rest":
             return f"{sp['minutes']} min"
         return ""
 
     def _expected_kind(self, t: str):
         return {"charge": p.Kind.C_CV, "discharge_cc": p.Kind.D_CC,
-                "discharge_cr": p.Kind.D_CC, "discharge_cp": p.Kind.D_CP}.get(t)
+                "discharge_cr": p.Kind.D_CC, "discharge_cp": p.Kind.D_CP,
+                "dcir": p.Kind.D_CC}.get(t)
 
     def _on_frame(self, f: p.Frame, now: float) -> None:
         r = self.run_
@@ -437,6 +475,10 @@ class Engine(threading.Thread):
                 self._send_step(s)
             return
 
+        if t == "dcir":
+            self._tick_dcir(s, f, now)
+            return
+
         # mesures
         if f.state == p.State.ACTIVE:
             s.cap += f.current * dt / 3600
@@ -480,6 +522,49 @@ class Engine(threading.Thread):
                 i = min(max(f.voltage / sp["resistance"], 0.1), LIMITS["discharge_current"][1])
                 self.dev.send(p.cmd_adjust_cc(i, sp["cutoff_v"], int(sp.get("max_min") or 0)))
 
+    def _tick_dcir(self, s: StepRun, f: p.Frame, now: float) -> None:
+        """Mesure DCIR 2 points : palier bas i1, puis i2 (via ADJUST_CC).
+
+        DCIR = (V@i1 - V@i2) / (i2 - i1). Le passage par deux courants annule
+        la tension à vide, donc pas besoin de pause préalable.
+        """
+        sp = s.spec
+        mx = int(sp.get("max_min") or 0)
+        if f.state == p.State.ACTIVE:
+            s.v_last = f.voltage
+            s.n += 1
+            s.v_sum += f.voltage
+            if s.v_start is None:
+                s.v_start = f.voltage
+        # sécurité : cellule trop basse, on arrête sans fausser la mesure
+        if f.voltage <= sp["cutoff_v"]:
+            self.dev.send(p.cmd_stop())
+            self._end_step("tension de coupure (sécurité DCIR)")
+            return
+        if s.phase_t0 == 0.0:
+            s.phase_t0 = now
+            return
+        settled = (now - s.phase_t0) >= sp["settle_s"] and f.current > 0.05
+        if not settled:
+            return
+        if s.dcir_phase == 0:
+            s.dcir_v1 = f.voltage
+            self.dev.send(p.cmd_adjust_cc(sp["i2"], sp["cutoff_v"], mx))
+            self._log(f"DCIR : {sp['i1']} A → {f.voltage:.3f} V, passage à {sp['i2']} A")
+            s.dcir_phase = 1
+            s.phase_t0 = now
+            return
+        # phase 1 : second palier stabilisé
+        s.dcir_v2 = f.voltage
+        di = sp["i2"] - sp["i1"]
+        if di > 0 and s.dcir_v1 is not None:
+            ir = (s.dcir_v1 - s.dcir_v2) / di * 1000.0
+            if 0 < ir < 5000:
+                s.ir_mohm = round(ir, 1)
+        self._log(f"DCIR : {sp['i2']} A → {f.voltage:.3f} V ⇒ {s.ir_mohm} mΩ")
+        self.dev.send(p.cmd_stop())
+        self._end_step(f"DCIR mesurée ({sp['i1']}/{sp['i2']} A)")
+
     def _tick_rest(self, now: float | None = None) -> None:
         r = self.run_
         if not r or not r.step or r.step.spec["type"] != "rest":
@@ -500,6 +585,9 @@ class Engine(threading.Thread):
             "v_avg": round(s.v_sum / s.n, 4) if s.n else None,
             "ir_mohm": s.ir_mohm, "end_reason": reason,
         }
+        if s.spec["type"] == "dcir":
+            res["ir_i1"] = s.spec["i1"]
+            res["ir_i2"] = s.spec["i2"]
         r.results.append(res)
         self.db.add_step_result(r.test_id, s.index, s.spec["type"], s.spec, res)
         self._log(f"Étape {s.index + 1} finie ({reason}) : {res['capacity_ah']:.3f} Ah, {res['energy_wh']:.2f} Wh")
@@ -549,6 +637,14 @@ def summarize(results: list[dict]) -> dict:
         irs = [x["ir_mohm"] for x in dis if x["ir_mohm"]]
         if irs:
             out["ir_mohm"] = round(sum(irs) / len(irs), 1)
+    # une étape DCIR dédiée fait foi sur la résistance interne (mesure 2 points)
+    dcir = [x for x in results if x["type"] == "dcir" and x.get("ir_mohm")]
+    if dcir:
+        last = dcir[-1]
+        out["ir_mohm"] = last["ir_mohm"]
+        out["ir_i1"] = last.get("ir_i1")
+        out["ir_i2"] = last.get("ir_i2")
+        out.setdefault("n_discharges", out.get("n_discharges", 0))
     if chg:
         out["charge_ah"] = chg[-1]["capacity_ah"]
     return out
